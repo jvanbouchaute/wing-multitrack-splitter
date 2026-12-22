@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build & Verify (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read project version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content .\VERSION -Raw).Trim().TrimStart('v', 'V')
+          Write-Host "Building version: v$v"
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Compile CLI & Windows Setup Installer
+        shell: pwsh
+        run: .\scripts\build.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: Run automated test suite (Splitter + Setup Installer)
+        shell: pwsh
+        env:
+          CI: "true"
+          BUILD_VERSION: ${{ steps.ver.outputs.version }}
+        run: python .\tests\test_wing_split.py --test-installer
+
+      - name: Package portable ZIP & SHA-256 checksums
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $stage = Join-Path $env:RUNNER_TEMP "portable-stage"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item .\wing-split.exe, .\README.md, .\install-explorer-menu.cmd, .\uninstall-explorer-menu.cmd -Destination $stage
+          $zipPath = ".\dist\wing-split-v$v-win-x64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+
+          Push-Location .\dist
+          $files = @("WingMultitrackSplitter-Setup.exe", "WingMultitrackSplitter-Setup-v$v.exe", "wing-split-v$v-win-x64.zip")
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant()
+            "$h  $f"
+          }
+          Set-Content -Path "SHA256SUMS.txt" -Value ($lines -join "`n") -Encoding UTF8
+          Get-Content "SHA256SUMS.txt"
+          Pop-Location
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: WingMultitrackSplitter-v${{ steps.ver.outputs.version }}-win-x64
+          path: |
+            dist/WingMultitrackSplitter-Setup.exe
+            dist/WingMultitrackSplitter-Setup-v${{ steps.ver.outputs.version }}.exe
+            dist/wing-split-v${{ steps.ver.outputs.version }}-win-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error

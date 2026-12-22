@@ -1,0 +1,179 @@
+name: Release & Version Bump
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: "Version bump or release mode"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - current
+          - custom
+      custom_version:
+        description: "Explicit version (X.Y.Z) when release_type is 'custom'"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Verify & Publish Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version & tag (if triggered manually)
+        id: ver
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          if ("${{ github.event_name }}" -eq "push") {
+            $tag = "${{ github.ref_name }}"
+            $targetVer = $tag.TrimStart('v', 'V')
+            $isPre = $targetVer -match '-'
+          }
+          else {
+            $current = (Get-Content .\VERSION -Raw).Trim().TrimStart('v', 'V')
+            if ($current -notmatch '^(\d+)\.(\d+)\.(\d+)') {
+              throw "Invalid VERSION contents: $current"
+            }
+            $maj = [int]$Matches[1]
+            $min = [int]$Matches[2]
+            $pat = [int]$Matches[3]
+
+            $mode = "${{ inputs.release_type }}"
+            switch ($mode) {
+              "major"   { $targetVer = "$($maj + 1).0.0" }
+              "minor"   { $targetVer = "$maj.$($min + 1).0" }
+              "patch"   { $targetVer = "$maj.$min.$($pat + 1)" }
+              "current" { $targetVer = $current }
+              "custom"  {
+                $c = "${{ inputs.custom_version }}".Trim().TrimStart('v', 'V')
+                if ($c -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+                  throw "Invalid custom_version '$c' (expected X.Y.Z)."
+                }
+                $targetVer = $c
+              }
+            }
+
+            $tag = "v$targetVer"
+            $isPre = ("${{ inputs.prerelease }}" -eq "true") -or ($targetVer -match '-')
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+            if ($targetVer -ne $current) {
+              Set-Content -Path .\VERSION -Value "$targetVer`n" -NoNewline -Encoding UTF8
+              git add VERSION
+              git commit -m "chore(release): $tag"
+              git push origin HEAD:main
+            }
+
+            $existingTag = git tag -l $tag
+            if (-not $existingTag) {
+              git tag -a $tag -m "Release $tag"
+              git push origin "refs/tags/$tag"
+            }
+          }
+
+          Write-Host "Target Release: v$targetVer (tag=$tag, prerelease=$isPre)"
+          "version=$targetVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$($isPre.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Compile CLI & Windows Setup Installer
+        shell: pwsh
+        run: .\scripts\build.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: Run automated test suite (Splitter + Setup Installer)
+        shell: pwsh
+        env:
+          CI: "true"
+          BUILD_VERSION: ${{ steps.ver.outputs.version }}
+        run: python .\tests\test_wing_split.py --test-installer
+
+      - name: Prepare release assets & SHA-256 checksums
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $stage = Join-Path $env:RUNNER_TEMP "portable-stage"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item .\wing-split.exe, .\README.md, .\install-explorer-menu.cmd, .\uninstall-explorer-menu.cmd -Destination $stage
+          $zipPath = ".\dist\wing-split-v$v-win-x64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+
+          Push-Location .\dist
+          $files = @(
+            "WingMultitrackSplitter-Setup.exe",
+            "WingMultitrackSplitter-Setup-v$v.exe",
+            "wing-split-v$v-win-x64.zip"
+          )
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant()
+            "$h  $f"
+          }
+          Set-Content -Path "SHA256SUMS.txt" -Value ($lines -join "`n") -Encoding UTF8
+          Pop-Location
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $isPre = "${{ steps.ver.outputs.prerelease }}" -eq "true"
+
+          $notesLines = @(
+            "### Downloads (Windows 10 / 11 x64)",
+            "- **``WingMultitrackSplitter-Setup.exe``** — Recommended single-file GUI installer (adds Windows Explorer right-click menu, User ``PATH``, Start Menu shortcut, and Windows Installed Apps uninstaller without requiring Admin rights).",
+            "- **``WingMultitrackSplitter-Setup-v$v.exe``** — Versioned single-file GUI installer.",
+            "- **``wing-split-v$v-win-x64.zip``** — Portable CLI binary & helper scripts.",
+            "- **``SHA256SUMS.txt``** — SHA-256 checksums for release verification."
+          )
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -Path $notesFile -Value ($notesLines -join "`n") -Encoding UTF8
+
+          $assets = @(
+            ".\dist\WingMultitrackSplitter-Setup.exe",
+            ".\dist\WingMultitrackSplitter-Setup-v$v.exe",
+            ".\dist\wing-split-v$v-win-x64.zip",
+            ".\dist\SHA256SUMS.txt"
+          )
+
+          $exists = $false
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          if ($exists) {
+            gh release upload $tag @assets --clobber
+          }
+          else {
+            $preFlag = if ($isPre) { @("--prerelease") } else { @() }
+            gh release create $tag @assets `
+              --title "Behringer WING Multitrack Splitter v$v" `
+              --notes-file $notesFile `
+              --generate-notes `
+              @preFlag
+          }

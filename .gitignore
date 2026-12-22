@@ -1,8 +1,11 @@
-# Local root build output & temporary rotated build backups
+# Build outputs & auto-generated version metadata
+/dist/
 /wing-split.exe
+*.g.cs
 *.old.exe
 *.old_*.exe
 *.pdb
+__pycache__/
 
 # Local editor workspace
 *.code-workspace

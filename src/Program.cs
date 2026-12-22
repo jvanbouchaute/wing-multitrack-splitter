@@ -60,6 +60,10 @@ namespace WingMultitrackSplitter
                         PrintHelp();
                         return 0;
 
+                    case "version":
+                        Console.WriteLine("wing-split v" + AppBuildVersion.Version);
+                        return 0;
+
                     case "install":
                         return RunInstall();
 
@@ -673,6 +677,12 @@ namespace WingMultitrackSplitter
                         res.Action = "help";
                         return res;
 
+                    case "-v":
+                    case "--version":
+                    case "version":
+                        res.Action = "version";
+                        return res;
+
                     case "install":
                     case "install-menu":
                     case "--install":
@@ -792,7 +802,7 @@ namespace WingMultitrackSplitter
         private static void PrintBanner()
         {
             WriteColoredLine(ConsoleColor.Cyan, "==================================================================");
-            WriteColoredLine(ConsoleColor.Cyan, "  Behringer WING / WING Rack Multitrack Session Splitter v1.0");
+            WriteColoredLine(ConsoleColor.Cyan, "  Behringer WING / WING Rack Multitrack Session Splitter v" + AppBuildVersion.Version);
             WriteColoredLine(ConsoleColor.Cyan, "==================================================================");
         }
 
@@ -825,6 +835,7 @@ namespace WingMultitrackSplitter
             Console.WriteLine("  --no-number-prefix       Omit 01_, 02_ channel number prefixes");
             Console.WriteLine("  --overwrite              Overwrite existing WAV files instead of renaming (2)");
             Console.WriteLine("  --open                   Open destination folder in Explorer when complete");
+            Console.WriteLine("  -v, --version            Show version number");
             Console.WriteLine("  -h, --help               Show this help message");
             Console.WriteLine();
             Console.WriteLine("EXAMPLES:");

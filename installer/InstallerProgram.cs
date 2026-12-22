@@ -13,8 +13,6 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Installer for Behringer WING / WING Rack Multitrack Session Splitter")]
 [assembly: AssemblyCompany("WING Audio Tools")]
 [assembly: AssemblyProduct("Behringer WING Multitrack Splitter")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
 
 namespace WingMultitrackSplitterSetup
 {
@@ -32,7 +30,7 @@ namespace WingMultitrackSplitterSetup
     {
         public const string AppId = "WingMultitrackSplitter";
         public const string AppName = "Behringer WING Multitrack Splitter";
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = InstallerBuildVersion.Version;
         public const string Publisher = "WING Audio Tools";
 
         public const string UninstallRegKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + AppId;
