@@ -1,0 +1,9 @@
+# Local root build output & temporary rotated build backups
+/wing-split.exe
+*.old.exe
+*.old_*.exe
+*.pdb
+
+# Local editor workspace
+*.code-workspace
+.vs/
