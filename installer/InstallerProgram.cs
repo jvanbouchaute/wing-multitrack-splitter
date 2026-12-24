@@ -421,16 +421,18 @@ namespace WingMultitrackSplitterSetup
             {
                 try
                 {
-                    string cmdArgs = string.Format("/c ping 127.0.0.1 -n 2 >nul & del /f /q \"{0}\" >nul 2>&1 & rmdir \"{1}\" >nul 2>&1",
-                        selfPath, installDir);
-                    Process.Start(new ProcessStartInfo
+                    // Pass paths via environment variables rather than command-line string interpolation to prevent shell metacharacter injection
+                    ProcessStartInfo psi = new ProcessStartInfo
                     {
                         FileName = "cmd.exe",
-                        Arguments = cmdArgs,
+                        Arguments = "/c ping 127.0.0.1 -n 2 >nul & del /f /q \"%WING_UNINST_EXE%\" >nul 2>&1 & rmdir \"%WING_UNINST_DIR%\" >nul 2>&1",
                         WindowStyle = ProcessWindowStyle.Hidden,
                         CreateNoWindow = true,
                         UseShellExecute = false
-                    });
+                    };
+                    psi.EnvironmentVariables["WING_UNINST_EXE"] = Path.GetFullPath(selfPath);
+                    psi.EnvironmentVariables["WING_UNINST_DIR"] = Path.GetFullPath(installDir);
+                    Process.Start(psi);
                 }
                 catch
                 {

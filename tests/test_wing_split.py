@@ -262,9 +262,87 @@ def test_installer():
     print(f"[PASS] Setup.exe silent install, Windows Installed Apps v{ver} registry check, and uninstall self-cleanup verified")
 
 
+def test_security_hardening():
+    tmp = tempfile.mkdtemp(prefix="wing_sec_ci_")
+    try:
+        # 1. Path traversal, reserved Windows device names, & oversized strings in .snap + SE_LOG.BIN
+        sess_dir = os.path.join(tmp, "5C7D85F1")
+        os.makedirs(sess_dir)
+        write_wing_take_wav(os.path.join(sess_dir, "00000001.WAV"), 8, 48000, 0, 128)
+        write_selog_bin(os.path.join(sess_dir, "SE_LOG.BIN"), 0x5C7D85F1, 8, 48000, [128], [], r"..\..\evil_dir")
+
+        malicious_snap = {
+            "ae_data": {
+                "io": {
+                    "in": {
+                        "LCL": {
+                            "1": {"mode": "M", "name": r"..\..\..\Windows\System32\pwn"},
+                            "2": {"mode": "M", "name": "../../etc/passwd"},
+                            "3": {"mode": "M", "name": "..."},
+                            "4": {"mode": "M", "name": "CON"},
+                            "5": {"mode": "M", "name": "A" * 5000},
+                        }
+                    },
+                    "out": {
+                        "CRD": {
+                            "1": {"grp": "LCL", "in": 1},
+                            "2": {"grp": "LCL", "in": 2},
+                            "3": {"grp": "LCL", "in": 3},
+                            "4": {"grp": "LCL", "in": 4},
+                            "5": {"grp": "LCL", "in": 5},
+                        }
+                    },
+                }
+            }
+        }
+        snap_path = os.path.join(sess_dir, "malicious.snap")
+        with open(snap_path, "w", encoding="utf-8") as sf:
+            json.dump(malicious_snap, sf)
+
+        out_sec = os.path.join(tmp, "safe_out")
+        subprocess.run([EXE, sess_dir, "-o", out_sec, "--no-number-prefix"], check=True)
+        out_files = sorted(os.listdir(out_sec))
+        assert len(out_files) == 8
+        # Verify zero files escaped safe_out and reserved/oversized names were neutralized
+        for fn in out_files:
+            full = os.path.realpath(os.path.join(out_sec, fn))
+            assert full.startswith(os.path.realpath(out_sec) + os.sep), f"Path escaped output dir: {full}"
+            assert len(fn) <= 95, f"Oversized filename was not capped: {len(fn)}"
+        assert "_CON.wav" in out_files, f"Windows reserved device name CON was not neutralized: {out_files}"
+
+        # 2. Deeply nested JSON recursion bomb (200 levels) -> must NOT trigger StackOverflowException
+        deep_json = ("{\"a\":" * 200) + "1" + ("}" * 200)
+        with open(snap_path, "w", encoding="utf-8") as sf:
+            sf.write(deep_json)
+        out_deep = os.path.join(tmp, "deep_out")
+        res_deep = subprocess.run([EXE, sess_dir, "-o", out_deep], capture_output=True, text=True)
+        assert res_deep.returncode == 0, f"Deep JSON caused crash: {res_deep.stderr}\n{res_deep.stdout}"
+        assert "Warning: Could not parse .snap file" in res_deep.stdout
+
+        # 3. Truncated / corrupt SE_LOG.BIN & oversized fmt WAV chunk -> clean error exit (non-zero, no crash)
+        bad_dir = os.path.join(tmp, "bad_sess")
+        os.makedirs(bad_dir)
+        with open(os.path.join(bad_dir, "SE_LOG.BIN"), "wb") as bf:
+            bf.write(b"\x00" * 64)  # Too small (<1052)
+        res_bad_log = subprocess.run([EXE, bad_dir, "-o", os.path.join(tmp, "bad_out")], capture_output=True, text=True)
+        assert res_bad_log.returncode != 0 and "too small" in res_bad_log.stdout.lower()
+
+        bad_wav = os.path.join(tmp, "corrupt.wav")
+        with open(bad_wav, "wb") as wf:
+            # RIFF header with fmt chunk claiming 0x7FFFFFFF bytes on a 48-byte file
+            wf.write(b"RIFF\x28\x00\x00\x00WAVEfmt \xff\xff\xff\x7f" + b"\x00" * 28)
+        res_bad_wav = subprocess.run([EXE, bad_wav, "-o", os.path.join(tmp, "bad_wav_out")], capture_output=True, text=True)
+        assert res_bad_wav.returncode != 0 and "fmt chunk" in res_bad_wav.stdout.lower()
+
+        print("[PASS] Security hardening tests (path traversal, reserved device names, JSON depth bomb, corrupt binary headers) verified")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_version()
     test_splitter()
+    test_security_hardening()
     if os.environ.get("CI", "").lower() == "true" or "--test-installer" in sys.argv:
         test_installer()
     print("\nALL TESTS PASSED.")

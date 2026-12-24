@@ -86,9 +86,15 @@ namespace WingMultitrackSplitter
         /// cardSlotOffset is 0 for SD1 (channels 1..32) or 32 for SD2 (channels 33..64).
         /// Entries without a resolved name remain null/empty so caller can apply default naming.
         /// </summary>
+        private const long MaxSnapFileBytes = 32L * 1024L * 1024L; // 32 MiB guard
+
         public static string[] ResolveTrackNames(string snapPath, int channelCount, int cardSlotOffset)
         {
             string[] names = new string[channelCount];
+            FileInfo fi = new FileInfo(snapPath);
+            if (fi.Length > MaxSnapFileBytes)
+                throw new InvalidDataException("WING .snap file exceeds 32 MiB safety limit.");
+
             string json = File.ReadAllText(snapPath, Encoding.UTF8);
             Dictionary<string, object> root = SimpleJson.ParseObject(json);
             if (root == null)
@@ -600,6 +606,8 @@ namespace WingMultitrackSplitter
     /// </summary>
     internal static class SimpleJson
     {
+        private const int MaxNestingDepth = 64;
+
         public static Dictionary<string, object> ParseObject(string json)
         {
             if (string.IsNullOrWhiteSpace(json))
@@ -608,25 +616,28 @@ namespace WingMultitrackSplitter
             // Strip UTF-8 BOM if present
             if (json.Length > 0 && json[0] == '\uFEFF')
                 idx = 1;
-            object val = ParseValue(json, ref idx);
+            object val = ParseValue(json, ref idx, 0);
             return val as Dictionary<string, object>;
         }
 
-        private static object ParseValue(string s, ref int i)
+        private static object ParseValue(string s, ref int i, int depth)
         {
+            if (depth > MaxNestingDepth)
+                throw new InvalidDataException("JSON nesting exceeds maximum allowed depth.");
+
             SkipWhitespace(s, ref i);
             if (i >= s.Length) return null;
 
             char c = s[i];
-            if (c == '{') return ParseDict(s, ref i);
-            if (c == '[') return ParseArray(s, ref i);
+            if (c == '{') return ParseDict(s, ref i, depth + 1);
+            if (c == '[') return ParseArray(s, ref i, depth + 1);
             if (c == '"') return ParseString(s, ref i);
             if (c == 't' || c == 'f') return ParseBool(s, ref i);
             if (c == 'n') return ParseNull(s, ref i);
             return ParseNumber(s, ref i);
         }
 
-        private static Dictionary<string, object> ParseDict(string s, ref int i)
+        private static Dictionary<string, object> ParseDict(string s, ref int i, int depth)
         {
             Dictionary<string, object> dict = new Dictionary<string, object>(StringComparer.Ordinal);
             i++; // '{'
@@ -647,14 +658,14 @@ namespace WingMultitrackSplitter
                 string key = ParseString(s, ref i);
                 SkipWhitespace(s, ref i);
                 if (i < s.Length && s[i] == ':') i++;
-                object val = ParseValue(s, ref i);
+                object val = ParseValue(s, ref i, depth);
                 if (key != null)
                     dict[key] = val;
             }
             return dict;
         }
 
-        private static List<object> ParseArray(string s, ref int i)
+        private static List<object> ParseArray(string s, ref int i, int depth)
         {
             List<object> list = new List<object>();
             i++; // '['
@@ -672,7 +683,7 @@ namespace WingMultitrackSplitter
                     i++;
                     continue;
                 }
-                list.Add(ParseValue(s, ref i));
+                list.Add(ParseValue(s, ref i, depth));
             }
             return list;
         }

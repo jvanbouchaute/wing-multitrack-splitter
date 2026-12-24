@@ -1,0 +1,93 @@
+name: Security
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: "30 3 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  codeql:
+    name: CodeQL SAST (C#)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate build version metadata stubs for static analysis
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$(tr -d '[:space:]vV' < VERSION)"
+          cat > src/VersionInfo.g.cs <<EOF
+          using System.Reflection;
+          [assembly: AssemblyVersion("${VER}.0")]
+          [assembly: AssemblyFileVersion("${VER}.0")]
+          [assembly: AssemblyInformationalVersion("${VER}")]
+          namespace WingMultitrackSplitter { internal static class AppBuildVersion { public const string Version = "${VER}"; } }
+          EOF
+          cat > installer/InstallerVersionInfo.g.cs <<EOF
+          using System.Reflection;
+          [assembly: AssemblyVersion("${VER}.0")]
+          [assembly: AssemblyFileVersion("${VER}.0")]
+          [assembly: AssemblyInformationalVersion("${VER}")]
+          namespace WingMultitrackSplitterSetup { internal static class InstallerBuildVersion { public const string Version = "${VER}"; } }
+          EOF
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: csharp
+          build-mode: none
+          queries: security-extended
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: "/language:csharp"
+
+  secrets-and-workflows:
+    name: Secret & Workflow Security Audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run Gitleaks secret scan (SHA-256 verified)
+        shell: bash
+        run: |
+          set -euo pipefail
+          GITLEAKS_VER="8.30.1"
+          GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          ARCHIVE="${RUNNER_TEMP}/gitleaks.tar.gz"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" -o "${ARCHIVE}"
+          echo "${GITLEAKS_SHA256}  ${ARCHIVE}" | sha256sum -c -
+          tar -xzf "${ARCHIVE}" -C "${RUNNER_TEMP}" gitleaks
+          "${RUNNER_TEMP}/gitleaks" git --verbose --redact .
+
+      - name: Audit GitHub Actions workflows with Zizmor
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check zizmor
+          zizmor --min-severity medium .github/workflows

@@ -1,6 +1,7 @@
 # WING / WING Rack Multitrack Session Splitter (`wing-split`)
 
 [![CI](https://github.com/jvanbouchaute/wing-multitrack-splitter/actions/workflows/ci.yml/badge.svg)](https://github.com/jvanbouchaute/wing-multitrack-splitter/actions/workflows/ci.yml)
+[![Security](https://github.com/jvanbouchaute/wing-multitrack-splitter/actions/workflows/security.yml/badge.svg)](https://github.com/jvanbouchaute/wing-multitrack-splitter/actions/workflows/security.yml)
 [![Latest Release](https://img.shields.io/github/v/release/jvanbouchaute/wing-multitrack-splitter?label=latest%20installer)](https://github.com/jvanbouchaute/wing-multitrack-splitter/releases/latest)
 
 A fast, standalone 64-bit Windows CLI and File Explorer right-click tool that splits **Behringer WING / WING Rack (`WING-LIVE`)** and **X32/M32 (`X-Live`)** SD card multitrack sessions into **sample-synchronized mono WAV tracks** ready for any DAW.
@@ -104,3 +105,16 @@ python .\tests\test_wing_split.py
    .\release.cmd 1.2.0 -Commit -Tag -Push
    ```
    Pushing any `v*.*.*` tag automatically triggers `.github/workflows/release.yml` to build, verify, and publish the release assets.
+
+---
+
+## CI Security & Build Provenance
+
+Every push and pull request runs automated security verification:
+- **GitHub CodeQL (`.github/workflows/security.yml`):** Static Application Security Testing (`security-extended` suite) across all C# sources in `src/` and `installer/`.
+- **Secret & Workflow Auditing:** Full-history secret scanning with SHA-256-verified **Gitleaks** plus static GitHub Actions workflow auditing with **Zizmor**, with third-party actions pinned to immutable commit SHAs and maintained weekly via **Dependabot** (`.github/dependabot.yml`).
+- **Malicious Input Hardening Tests (`tests/test_wing_split.py`):** Tests path-traversal payloads (`..\..\`), reserved Windows device names (`CON`, `AUX`), oversized filenames, JSON nesting bombs, and truncated/corrupted WAV & `SE_LOG.BIN` headers.
+- **SLSA Build Provenance Attestations:** Every CI/Release installer binary is cryptographically attested by GitHub Actions. Verify any downloaded installer with:
+  ```powershell
+  gh attestation verify WingMultitrackSplitter-Setup.exe -R jvanbouchaute/wing-multitrack-splitter
+  ```

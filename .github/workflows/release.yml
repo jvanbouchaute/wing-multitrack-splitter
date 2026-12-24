@@ -28,28 +28,39 @@ on:
         default: false
         type: boolean
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   release:
-    name: Build, Verify & Publish Release
+    name: Build, Attest & Publish Release
     runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Resolve version & tag (if triggered manually)
         id: ver
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_MODE: ${{ inputs.release_type }}
+          INPUT_CUSTOM: ${{ inputs.custom_version }}
+          INPUT_PRE: ${{ inputs.prerelease }}
         run: |
           $ErrorActionPreference = "Stop"
 
-          if ("${{ github.event_name }}" -eq "push") {
-            $tag = "${{ github.ref_name }}"
+          if ($env:EVENT_NAME -eq "push") {
+            $tag = $env:REF_NAME
             $targetVer = $tag.TrimStart('v', 'V')
             $isPre = $targetVer -match '-'
           }
@@ -62,24 +73,27 @@ jobs:
             $min = [int]$Matches[2]
             $pat = [int]$Matches[3]
 
-            $mode = "${{ inputs.release_type }}"
-            switch ($mode) {
+            switch ($env:INPUT_MODE) {
               "major"   { $targetVer = "$($maj + 1).0.0" }
               "minor"   { $targetVer = "$maj.$($min + 1).0" }
               "patch"   { $targetVer = "$maj.$min.$($pat + 1)" }
               "current" { $targetVer = $current }
               "custom"  {
-                $c = "${{ inputs.custom_version }}".Trim().TrimStart('v', 'V')
+                $c = ($env:INPUT_CUSTOM ?? "").Trim().TrimStart('v', 'V')
                 if ($c -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
                   throw "Invalid custom_version '$c' (expected X.Y.Z)."
                 }
                 $targetVer = $c
               }
+              default {
+                throw "Unsupported release_type '$($env:INPUT_MODE)'."
+              }
             }
 
             $tag = "v$targetVer"
-            $isPre = ("${{ inputs.prerelease }}" -eq "true") -or ($targetVer -match '-')
+            $isPre = ($env:INPUT_PRE -eq "true") -or ($targetVer -match '-')
 
+            $basicAuth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$($env:GH_TOKEN)"))
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -87,13 +101,13 @@ jobs:
               Set-Content -Path .\VERSION -Value "$targetVer`n" -NoNewline -Encoding UTF8
               git add VERSION
               git commit -m "chore(release): $tag"
-              git push origin HEAD:main
+              git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $basicAuth" push origin HEAD:main
             }
 
             $existingTag = git tag -l $tag
             if (-not $existingTag) {
               git tag -a $tag -m "Release $tag"
-              git push origin "refs/tags/$tag"
+              git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $basicAuth" push origin "refs/tags/$tag"
             }
           }
 
@@ -104,9 +118,11 @@ jobs:
 
       - name: Compile CLI & Windows Setup Installer
         shell: pwsh
-        run: .\scripts\build.ps1 -Version "${{ steps.ver.outputs.version }}"
+        env:
+          TARGET_VER: ${{ steps.ver.outputs.version }}
+        run: .\scripts\build.ps1 -Version $env:TARGET_VER
 
-      - name: Run automated test suite (Splitter + Setup Installer)
+      - name: Run automated test & security hardening suite
         shell: pwsh
         env:
           CI: "true"
@@ -115,8 +131,10 @@ jobs:
 
       - name: Prepare release assets & SHA-256 checksums
         shell: pwsh
+        env:
+          TARGET_VER: ${{ steps.ver.outputs.version }}
         run: |
-          $v = "${{ steps.ver.outputs.version }}"
+          $v = $env:TARGET_VER
           $stage = Join-Path $env:RUNNER_TEMP "portable-stage"
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item .\wing-split.exe, .\README.md, .\install-explorer-menu.cmd, .\uninstall-explorer-menu.cmd -Destination $stage
@@ -136,21 +154,38 @@ jobs:
           Set-Content -Path "SHA256SUMS.txt" -Value ($lines -join "`n") -Encoding UTF8
           Pop-Location
 
+      - name: Attest SLSA build provenance for release binaries
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/WingMultitrackSplitter-Setup.exe
+            dist/WingMultitrackSplitter-Setup-v${{ steps.ver.outputs.version }}.exe
+            dist/wing-split-v${{ steps.ver.outputs.version }}-win-x64.zip
+
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_VER: ${{ steps.ver.outputs.version }}
+          TARGET_TAG: ${{ steps.ver.outputs.tag }}
+          IS_PRE: ${{ steps.ver.outputs.prerelease }}
         run: |
-          $v = "${{ steps.ver.outputs.version }}"
-          $tag = "${{ steps.ver.outputs.tag }}"
-          $isPre = "${{ steps.ver.outputs.prerelease }}" -eq "true"
+          $v = $env:TARGET_VER
+          $tag = $env:TARGET_TAG
+          $isPre = $env:IS_PRE -eq "true"
 
           $notesLines = @(
             "### Downloads (Windows 10 / 11 x64)",
             "- **``WingMultitrackSplitter-Setup.exe``** — Recommended single-file GUI installer (adds Windows Explorer right-click menu, User ``PATH``, Start Menu shortcut, and Windows Installed Apps uninstaller without requiring Admin rights).",
             "- **``WingMultitrackSplitter-Setup-v$v.exe``** — Versioned single-file GUI installer.",
             "- **``wing-split-v$v-win-x64.zip``** — Portable CLI binary & helper scripts.",
-            "- **``SHA256SUMS.txt``** — SHA-256 checksums for release verification."
+            "- **``SHA256SUMS.txt``** — SHA-256 checksums for release verification.",
+            "",
+            "### Build Provenance Verification (SLSA)",
+            "Verify cryptographic build provenance with GitHub CLI:",
+            "``````powershell",
+            "gh attestation verify WingMultitrackSplitter-Setup.exe -R jvanbouchaute/wing-multitrack-splitter",
+            "``````"
           )
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
           Set-Content -Path $notesFile -Value ($notesLines -join "`n") -Encoding UTF8

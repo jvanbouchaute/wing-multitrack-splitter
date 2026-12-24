@@ -55,17 +55,21 @@ namespace WingMultitrackSplitter
                     uint chunkSize32 = br.ReadUInt32();
                     long chunkStart = fs.Position;
 
+                    long chunkEnd = chunkStart + (long)chunkSize32 + (chunkSize32 & 1);
+
                     if (chunkId == "ds64" && chunkSize32 >= 24)
                     {
+                        if (chunkStart + 24 > fs.Length || chunkEnd > fs.Length || chunkEnd < chunkStart)
+                            throw new InvalidDataException("Truncated ds64 chunk in " + path);
                         br.ReadInt64(); // riffSize64
                         rf64DataSize = br.ReadInt64();
                         br.ReadInt64(); // sampleCount64
-                        fs.Seek(chunkStart + chunkSize32 + (chunkSize32 & 1), SeekOrigin.Begin);
+                        fs.Seek(chunkEnd, SeekOrigin.Begin);
                     }
                     else if (chunkId == "fmt ")
                     {
-                        if (chunkSize32 < 16)
-                            throw new InvalidDataException("Invalid fmt chunk in " + path);
+                        if (chunkSize32 < 16 || chunkStart + chunkSize32 > fs.Length || chunkEnd > fs.Length || chunkEnd < chunkStart)
+                            throw new InvalidDataException("Invalid or truncated fmt chunk in " + path);
 
                         hdr.AudioFormat = br.ReadUInt16();
                         hdr.Channels = br.ReadUInt16();
@@ -85,7 +89,7 @@ namespace WingMultitrackSplitter
                         }
 
                         foundFmt = true;
-                        fs.Seek(chunkStart + chunkSize32 + (chunkSize32 & 1), SeekOrigin.Begin);
+                        fs.Seek(chunkEnd, SeekOrigin.Begin);
                     }
                     else if (chunkId == "data")
                     {
@@ -694,7 +698,14 @@ namespace WingMultitrackSplitter
                         ? Path.Combine(options.OutputDirectory, fileName)
                         : GetUniqueFilePath(options.OutputDirectory, fileName);
 
-                    trackPaths[ch] = fullPath;
+                    string fullOutRoot = Path.GetFullPath(options.OutputDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    string resolvedTrackPath = Path.GetFullPath(fullPath);
+                    if (!resolvedTrackPath.StartsWith(fullOutRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException("Resolved output track path escaped destination directory: " + resolvedTrackPath);
+                    }
+
+                    trackPaths[ch] = resolvedTrackPath;
                     streams[ch] = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None, FileWriteBufferBytes);
                     outBuffers[ch] = new byte[ChunkFrames * outBytesPerSample];
 
@@ -1430,8 +1441,9 @@ namespace WingMultitrackSplitter
             if (string.IsNullOrWhiteSpace(raw))
                 return string.Empty;
 
+            const int MaxStemLength = 80;
             char[] invalid = Path.GetInvalidFileNameChars();
-            StringBuilder sb = new StringBuilder(raw.Length);
+            StringBuilder sb = new StringBuilder(Math.Min(raw.Length, MaxStemLength));
             foreach (char c in raw.Trim())
             {
                 if (char.IsControl(c))
@@ -1440,9 +1452,12 @@ namespace WingMultitrackSplitter
                     sb.Append('_');
                 else
                     sb.Append(c);
+
+                if (sb.Length >= MaxStemLength)
+                    break;
             }
 
-            string res = sb.ToString().Trim().TrimEnd('.');
+            string res = sb.ToString().Trim().Trim('.');
             return res;
         }
 
