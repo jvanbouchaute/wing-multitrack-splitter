@@ -498,7 +498,7 @@ namespace WingMultitrackSplitter
                         if (!string.IsNullOrWhiteSpace(n)) namedCount++;
                     }
                 }
-                WriteColoredLine(ConsoleColor.Green, string.Format(
+                WriteColoredLine(namedCount > 0 ? ConsoleColor.Green : ConsoleColor.Yellow, string.Format(
                     "  WING .snap  : {0} ({1}/{2} track names resolved)",
                     Path.GetFileName(snapFile), namedCount, totalCh));
             }
@@ -554,7 +554,24 @@ namespace WingMultitrackSplitter
             if (!cli.AutoSnap)
                 return null;
 
-            return WingSnapParser.DiscoverSnapFile(session.SessionDirectory, session.RecordedTimestamp);
+            string corruptSkipped;
+            string found = WingSnapParser.DiscoverSnapFile(session.SessionDirectory, session.RecordedTimestamp, out corruptSkipped);
+            if (!string.IsNullOrEmpty(corruptSkipped))
+            {
+                if (!string.IsNullOrEmpty(found))
+                {
+                    WriteColoredLine(ConsoleColor.Yellow, string.Format(
+                        "  Warning: Corrupted non-JSON .snap skipped ({0}); using valid fallback: {1}",
+                        corruptSkipped, found));
+                }
+                else
+                {
+                    WriteColoredLine(ConsoleColor.Yellow, string.Format(
+                        "  Warning: Corrupted non-JSON .snap ignored ({0}) — re-copy it from WingEdit and safely eject the SD card.",
+                        corruptSkipped));
+                }
+            }
+            return found;
         }
 
         private static string[] LoadTrackNamesForSessionPair(string snapFile, WingSession primary, WingSession secondary)

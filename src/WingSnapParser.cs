@@ -9,38 +9,66 @@ namespace WingMultitrackSplitter
     public static class WingSnapParser
     {
         /// <summary>
-        /// Auto-discover a Behringer WING .snap file in the session folder or immediate parent folder.
+        /// Auto-discover a valid JSON Behringer WING .snap file in the session folder, parent folder,
+        /// SD card root, or (if an SD card copy was corrupted during unsafe removal) WingEdit's local Library.
         /// </summary>
         public static string DiscoverSnapFile(string sessionDir, DateTime? sessionTimestamp)
         {
+            string ignored;
+            return DiscoverSnapFile(sessionDir, sessionTimestamp, out ignored);
+        }
+
+        public static string DiscoverSnapFile(string sessionDir, DateTime? sessionTimestamp, out string corruptSkippedPath)
+        {
+            corruptSkippedPath = null;
             if (string.IsNullOrEmpty(sessionDir) || !Directory.Exists(sessionDir))
                 return null;
 
-            string best = PickBestSnapInDir(sessionDir, sessionTimestamp);
+            string firstCorrupt = null;
+            string best = PickBestSnapInDir(sessionDir, sessionTimestamp, ref firstCorrupt);
             if (best != null)
+            {
+                corruptSkippedPath = firstCorrupt;
                 return best;
+            }
 
             DirectoryInfo parent = Directory.GetParent(sessionDir);
             if (parent != null && parent.Exists)
             {
-                best = PickBestSnapInDir(parent.FullName, sessionTimestamp);
+                best = PickBestSnapInDir(parent.FullName, sessionTimestamp, ref firstCorrupt);
                 if (best != null)
+                {
+                    corruptSkippedPath = firstCorrupt;
                     return best;
+                }
 
                 // If parent is X_LIVE on an SD card, also check the SD card root if any .snap sits at root
                 if (string.Equals(parent.Name, "X_LIVE", StringComparison.OrdinalIgnoreCase) &&
                     parent.Parent != null && parent.Parent.Exists)
                 {
-                    best = PickBestSnapInDir(parent.Parent.FullName, sessionTimestamp);
+                    best = PickBestSnapInDir(parent.Parent.FullName, sessionTimestamp, ref firstCorrupt);
                     if (best != null)
+                    {
+                        corruptSkippedPath = firstCorrupt;
                         return best;
+                    }
                 }
+            }
+
+            // If a .snap file on the SD card was corrupted (e.g. FAT32 cache not flushed before eject),
+            // check Documents\WingEdit for an intact local copy with the exact same filename!
+            if (firstCorrupt != null)
+            {
+                corruptSkippedPath = firstCorrupt;
+                string recovered = TryFindMatchingSnapInWingEditLibrary(Path.GetFileName(firstCorrupt));
+                if (recovered != null)
+                    return recovered;
             }
 
             return null;
         }
 
-        private static string PickBestSnapInDir(string dir, DateTime? targetTime)
+        private static string PickBestSnapInDir(string dir, DateTime? targetTime, ref string firstCorrupt)
         {
             string[] files;
             try
@@ -55,12 +83,28 @@ namespace WingMultitrackSplitter
             if (files == null || files.Length == 0)
                 return null;
 
-            if (files.Length == 1)
-                return files[0];
-
-            string bestFile = files[0];
-            double bestScore = double.MaxValue;
+            List<string> validFiles = new List<string>();
             foreach (string f in files)
+            {
+                if (IsValidJsonSnapFile(f))
+                {
+                    validFiles.Add(f);
+                }
+                else if (firstCorrupt == null)
+                {
+                    firstCorrupt = f;
+                }
+            }
+
+            if (validFiles.Count == 0)
+                return null;
+
+            if (validFiles.Count == 1)
+                return validFiles[0];
+
+            string bestFile = validFiles[0];
+            double bestScore = double.MaxValue;
+            foreach (string f in validFiles)
             {
                 try
                 {
@@ -81,6 +125,69 @@ namespace WingMultitrackSplitter
             return bestFile;
         }
 
+        public static bool IsValidJsonSnapFile(string path)
+        {
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                if (!fi.Exists || fi.Length < 2 || fi.Length > MaxSnapFileBytes)
+                    return false;
+
+                byte[] header = new byte[Math.Min(128, (int)fi.Length)];
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    int read = fs.Read(header, 0, header.Length);
+                    int i = 0;
+                    // Skip UTF-8 BOM if present
+                    if (read >= 3 && header[0] == 0xEF && header[1] == 0xBB && header[2] == 0xBF)
+                        i = 3;
+
+                    while (i < read)
+                    {
+                        byte b = header[i];
+                        if (b == (byte)' ' || b == (byte)'\t' || b == (byte)'\r' || b == (byte)'\n')
+                        {
+                            i++;
+                            continue;
+                        }
+                        return b == (byte)'{';
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        private static string TryFindMatchingSnapInWingEditLibrary(string snapFileName)
+        {
+            if (string.IsNullOrWhiteSpace(snapFileName))
+                return null;
+
+            try
+            {
+                string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                if (string.IsNullOrEmpty(docs))
+                    return null;
+
+                string wingEditRoot = Path.Combine(docs, "WingEdit");
+                if (!Directory.Exists(wingEditRoot))
+                    return null;
+
+                string[] matches = Directory.GetFiles(wingEditRoot, snapFileName, SearchOption.AllDirectories);
+                foreach (string m in matches)
+                {
+                    if (IsValidJsonSnapFile(m))
+                        return m;
+                }
+            }
+            catch
+            {
+            }
+            return null;
+        }
+
         /// <summary>
         /// Extract 1-based track names (length == channelCount) from a WING .snap JSON file.
         /// cardSlotOffset is 0 for SD1 (channels 1..32) or 32 for SD2 (channels 33..64).
@@ -98,7 +205,7 @@ namespace WingMultitrackSplitter
             string json = File.ReadAllText(snapPath, Encoding.UTF8);
             Dictionary<string, object> root = SimpleJson.ParseObject(json);
             if (root == null)
-                return names;
+                throw new InvalidDataException("File is not a valid JSON WING snapshot (file may be corrupted — re-save or re-copy from WingEdit and safely eject the SD card).");
 
             Dictionary<string, object> ae = GetDict(root, "ae_data") ?? root;
             Dictionary<string, object> io = GetDict(ae, "io");

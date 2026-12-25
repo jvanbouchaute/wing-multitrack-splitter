@@ -334,7 +334,22 @@ def test_security_hardening():
         res_bad_wav = subprocess.run([EXE, bad_wav, "-o", os.path.join(tmp, "bad_wav_out")], capture_output=True, text=True)
         assert res_bad_wav.returncode != 0 and "fmt chunk" in res_bad_wav.stdout.lower()
 
-        print("[PASS] Security hardening tests (path traversal, reserved device names, JSON depth bomb, corrupt binary headers) verified")
+        # 4. Binary-corrupted .snap in session folder must be skipped in favor of valid .snap in parent folder
+        parent_snap_dir = os.path.join(tmp, "corrupt_snap_test")
+        child_sess_dir = os.path.join(parent_snap_dir, "5C7D85F1")
+        os.makedirs(child_sess_dir)
+        write_wing_take_wav(os.path.join(child_sess_dir, "00000001.WAV"), 8, 48000, 0, 64)
+        write_selog_bin(os.path.join(child_sess_dir, "SE_LOG.BIN"), 0x5C7D85F1, 8, 48000, [64], [], "TEST")
+        with open(os.path.join(child_sess_dir, "corrupt.snap"), "wb") as cf:
+            cf.write(b"\x00\x28\x00\x00\x00\x1e\x00\x00\x00\xe6\xff\xff" * 64)
+        with open(os.path.join(parent_snap_dir, "valid.snap"), "w", encoding="utf-8") as vf:
+            json.dump({"ae_data": {"io": {"in": {"LCL": {"1": {"mode": "M", "name": "RECOVERED_KICK"}}}, "out": {"CRD": {"1": {"grp": "LCL", "in": 1}}}}}}, vf)
+        out_rec = os.path.join(tmp, "recovered_out")
+        res_rec = subprocess.run([EXE, child_sess_dir, "-o", out_rec], capture_output=True, text=True, check=True)
+        assert "01_RECOVERED_KICK.wav" in os.listdir(out_rec), f"Did not fall back past corrupt .snap: {os.listdir(out_rec)}"
+        assert "Corrupted non-JSON .snap skipped" in res_rec.stdout
+
+        print("[PASS] Security hardening tests (path traversal, reserved device names, JSON depth bomb, corrupt binary headers & corrupt .snap recovery) verified")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
